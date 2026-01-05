@@ -1,0 +1,101 @@
+{
+  "name": "OSINT - Scan Phone",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "scan-phone",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-trigger",
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1.1,
+      "position": [250, 300]
+    },
+    {
+      "parameters": {
+        "command": "={{ 'docker exec osint-tools phoneinfoga scan -n \"' + $json.body.phone + '\" 2>/dev/null || echo \"Scan failed\"' }}"
+      },
+      "id": "phoneinfoga-scan",
+      "name": "PhoneInfoga Scan",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [500, 200]
+    },
+    {
+      "parameters": {
+        "command": "={{ 'docker exec osint-tools ignorant \"' + $json.body.phone + '\" 2>/dev/null || echo \"No results\"' }}"
+      },
+      "id": "ignorant-scan",
+      "name": "Ignorant Scan",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [500, 400]
+    },
+    {
+      "parameters": {
+        "functionCode": "const phoneinfoga = $node['PhoneInfoga Scan'].json.stdout || '';\nconst ignorant = $node['Ignorant Scan'].json.stdout || '';\n\n// Parse PhoneInfoga output\nconst phoneInfo = {\n  raw: phoneinfoga,\n  country: '',\n  carrier: '',\n  line_type: ''\n};\n\nconst countryMatch = phoneinfoga.match(/Country:\\s*(.+)/i);\nif (countryMatch) phoneInfo.country = countryMatch[1].trim();\n\nconst carrierMatch = phoneinfoga.match(/Carrier:\\s*(.+)/i);\nif (carrierMatch) phoneInfo.carrier = carrierMatch[1].trim();\n\nconst lineMatch = phoneinfoga.match(/Line Type:\\s*(.+)/i);\nif (lineMatch) phoneInfo.line_type = lineMatch[1].trim();\n\n// Parse Ignorant output for apps\nconst apps = [];\nconst ignorantLines = ignorant.split('\\n');\nfor (const line of ignorantLines) {\n  if (line.includes('[+]') || line.includes('registered')) {\n    apps.push(line.trim());\n  }\n}\n\nreturn [{\n  json: {\n    phone: $node['Webhook Trigger'].json.body.phone,\n    timestamp: new Date().toISOString(),\n    phoneinfoga: phoneInfo,\n    apps_found: apps,\n    ignorant_raw: ignorant\n  }\n}];"
+      },
+      "id": "merge-results",
+      "name": "Merge Results",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [750, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}"
+      },
+      "id": "respond-webhook",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [950, 200]
+    },
+    {
+      "parameters": {
+        "fileName": "={{ '/osint-results/phone_' + $json.phone.replace('+', 'p') + '_' + Date.now() + '.json' }}",
+        "fileContent": "={{ JSON.stringify($json, null, 2) }}"
+      },
+      "id": "save-results",
+      "name": "Save Results",
+      "type": "n8n-nodes-base.writeFile",
+      "typeVersion": 1,
+      "position": [950, 400]
+    }
+  ],
+  "connections": {
+    "Webhook Trigger": {
+      "main": [
+        [
+          { "node": "PhoneInfoga Scan", "type": "main", "index": 0 },
+          { "node": "Ignorant Scan", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "PhoneInfoga Scan": {
+      "main": [
+        [{ "node": "Merge Results", "type": "main", "index": 0 }]
+      ]
+    },
+    "Ignorant Scan": {
+      "main": [
+        [{ "node": "Merge Results", "type": "main", "index": 0 }]
+      ]
+    },
+    "Merge Results": {
+      "main": [
+        [
+          { "node": "Respond to Webhook", "type": "main", "index": 0 },
+          { "node": "Save Results", "type": "main", "index": 0 }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

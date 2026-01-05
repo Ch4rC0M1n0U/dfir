@@ -1,0 +1,101 @@
+{
+  "name": "OSINT - Scan Username",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "scan-username",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-trigger",
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1.1,
+      "position": [250, 300]
+    },
+    {
+      "parameters": {
+        "command": "={{ 'docker exec osint-tools blackbird -u \"' + $json.body.username + '\" --json 2>/dev/null || echo \"{}\"' }}"
+      },
+      "id": "blackbird-scan",
+      "name": "Blackbird Scan",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [500, 200]
+    },
+    {
+      "parameters": {
+        "command": "={{ 'docker exec osint-tools sherlock \"' + $json.body.username + '\" --print-found 2>/dev/null || echo \"No results\"' }}"
+      },
+      "id": "sherlock-scan",
+      "name": "Sherlock Scan",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [500, 400]
+    },
+    {
+      "parameters": {
+        "functionCode": "const blackbird = $node['Blackbird Scan'].json.stdout || '{}';\nconst sherlock = $node['Sherlock Scan'].json.stdout || '';\n\nlet blackbirdResults = {};\ntry {\n  blackbirdResults = JSON.parse(blackbird);\n} catch(e) {\n  blackbirdResults = { raw: blackbird };\n}\n\nconst sherlockLines = sherlock.split('\\n').filter(l => l.includes('http'));\n\nreturn [{\n  json: {\n    username: $node['Webhook Trigger'].json.body.username,\n    timestamp: new Date().toISOString(),\n    blackbird: blackbirdResults,\n    sherlock: sherlockLines,\n    total_found: sherlockLines.length\n  }\n}];"
+      },
+      "id": "merge-results",
+      "name": "Merge Results",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [750, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}"
+      },
+      "id": "respond-webhook",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [950, 300]
+    },
+    {
+      "parameters": {
+        "fileName": "={{ '/osint-results/username_' + $json.username + '_' + Date.now() + '.json' }}",
+        "fileContent": "={{ JSON.stringify($json, null, 2) }}"
+      },
+      "id": "save-results",
+      "name": "Save Results",
+      "type": "n8n-nodes-base.writeFile",
+      "typeVersion": 1,
+      "position": [950, 450]
+    }
+  ],
+  "connections": {
+    "Webhook Trigger": {
+      "main": [
+        [
+          { "node": "Blackbird Scan", "type": "main", "index": 0 },
+          { "node": "Sherlock Scan", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Blackbird Scan": {
+      "main": [
+        [{ "node": "Merge Results", "type": "main", "index": 0 }]
+      ]
+    },
+    "Sherlock Scan": {
+      "main": [
+        [{ "node": "Merge Results", "type": "main", "index": 0 }]
+      ]
+    },
+    "Merge Results": {
+      "main": [
+        [
+          { "node": "Respond to Webhook", "type": "main", "index": 0 },
+          { "node": "Save Results", "type": "main", "index": 0 }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

@@ -1,0 +1,186 @@
+{
+  "name": "OSINT - Full Target Scan",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "scan-target",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-trigger",
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1.1,
+      "position": [200, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{ $json.body.username }}",
+              "operation": "isNotEmpty"
+            }
+          ]
+        }
+      },
+      "id": "check-username",
+      "name": "Has Username?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [400, 150]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{ $json.body.email }}",
+              "operation": "isNotEmpty"
+            }
+          ]
+        }
+      },
+      "id": "check-email",
+      "name": "Has Email?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [400, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{ $json.body.phone }}",
+              "operation": "isNotEmpty"
+            }
+          ]
+        }
+      },
+      "id": "check-phone",
+      "name": "Has Phone?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [400, 450]
+    },
+    {
+      "parameters": {
+        "command": "={{ 'docker exec osint-tools sherlock \"' + $node['Webhook Trigger'].json.body.username + '\" --print-found 2>/dev/null | head -50' }}"
+      },
+      "id": "sherlock-scan",
+      "name": "Sherlock",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [650, 100]
+    },
+    {
+      "parameters": {
+        "command": "={{ 'docker exec osint-tools holehe \"' + $node['Webhook Trigger'].json.body.email + '\" --only-used 2>/dev/null' }}"
+      },
+      "id": "holehe-scan",
+      "name": "Holehe",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [650, 300]
+    },
+    {
+      "parameters": {
+        "command": "={{ 'docker exec osint-tools phoneinfoga scan -n \"' + $node['Webhook Trigger'].json.body.phone + '\" 2>/dev/null' }}"
+      },
+      "id": "phoneinfoga-scan",
+      "name": "PhoneInfoga",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [650, 450]
+    },
+    {
+      "parameters": {
+        "functionCode": "// Récupérer les données d'entrée\nconst input = $node['Webhook Trigger'].json.body;\n\n// Récupérer les résultats des scans\nlet usernameResults = null;\nlet emailResults = null;\nlet phoneResults = null;\n\ntry {\n  if ($node['Sherlock']?.json?.stdout) {\n    const lines = $node['Sherlock'].json.stdout.split('\\n').filter(l => l.includes('http'));\n    usernameResults = { profiles_found: lines, count: lines.length };\n  }\n} catch(e) {}\n\ntry {\n  if ($node['Holehe']?.json?.stdout) {\n    const output = $node['Holehe'].json.stdout;\n    const accounts = [];\n    for (const line of output.split('\\n')) {\n      if (line.includes('[+]')) {\n        const match = line.match(/\\[\\+\\]\\s*(\\S+)/);\n        if (match) accounts.push(match[1]);\n      }\n    }\n    emailResults = { accounts_found: accounts, count: accounts.length };\n  }\n} catch(e) {}\n\ntry {\n  if ($node['PhoneInfoga']?.json?.stdout) {\n    phoneResults = { raw: $node['PhoneInfoga'].json.stdout };\n  }\n} catch(e) {}\n\nconst report = {\n  target_name: input.target_name || 'Unknown',\n  case_id: input.case_id || null,\n  timestamp: new Date().toISOString(),\n  input: {\n    username: input.username || null,\n    email: input.email || null,\n    phone: input.phone || null\n  },\n  results: {\n    username: usernameResults,\n    email: emailResults,\n    phone: phoneResults\n  },\n  summary: {\n    total_profiles: (usernameResults?.count || 0) + (emailResults?.count || 0),\n    has_phone_info: phoneResults !== null\n  }\n};\n\nreturn [{ json: report }];"
+      },
+      "id": "compile-report",
+      "name": "Compile Report",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}"
+      },
+      "id": "respond-webhook",
+      "name": "Respond",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [1150, 200]
+    },
+    {
+      "parameters": {
+        "fileName": "={{ '/osint-results/target_' + ($json.target_name || 'unknown').replace(/[^a-zA-Z0-9]/g, '_') + '_' + Date.now() + '.json' }}",
+        "fileContent": "={{ JSON.stringify($json, null, 2) }}"
+      },
+      "id": "save-report",
+      "name": "Save Report",
+      "type": "n8n-nodes-base.writeFile",
+      "typeVersion": 1,
+      "position": [1150, 400]
+    }
+  ],
+  "connections": {
+    "Webhook Trigger": {
+      "main": [
+        [
+          { "node": "Has Username?", "type": "main", "index": 0 },
+          { "node": "Has Email?", "type": "main", "index": 0 },
+          { "node": "Has Phone?", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Has Username?": {
+      "main": [
+        [{ "node": "Sherlock", "type": "main", "index": 0 }],
+        [{ "node": "Compile Report", "type": "main", "index": 0 }]
+      ]
+    },
+    "Has Email?": {
+      "main": [
+        [{ "node": "Holehe", "type": "main", "index": 0 }],
+        [{ "node": "Compile Report", "type": "main", "index": 0 }]
+      ]
+    },
+    "Has Phone?": {
+      "main": [
+        [{ "node": "PhoneInfoga", "type": "main", "index": 0 }],
+        [{ "node": "Compile Report", "type": "main", "index": 0 }]
+      ]
+    },
+    "Sherlock": {
+      "main": [
+        [{ "node": "Compile Report", "type": "main", "index": 0 }]
+      ]
+    },
+    "Holehe": {
+      "main": [
+        [{ "node": "Compile Report", "type": "main", "index": 0 }]
+      ]
+    },
+    "PhoneInfoga": {
+      "main": [
+        [{ "node": "Compile Report", "type": "main", "index": 0 }]
+      ]
+    },
+    "Compile Report": {
+      "main": [
+        [
+          { "node": "Respond", "type": "main", "index": 0 },
+          { "node": "Save Report", "type": "main", "index": 0 }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

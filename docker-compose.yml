@@ -1,0 +1,189 @@
+version: '3.9'
+
+# Stack OSINT Investigation
+# - DFIR-IRIS: Gestion de cas
+# - Seekr: OSINT toolkit + notes
+# - OSINT Tools: CLI (blackbird, maigret, holehe, phoneinfoga...)
+
+services:
+  # ============================================
+  # DFIR-IRIS - Case Management Platform
+  # ============================================
+  
+  iris-db:
+    image: postgres:14
+    container_name: iris-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: iris
+      POSTGRES_PASSWORD: ${IRIS_DB_PASSWORD:-iris_db_password_change_me}
+      POSTGRES_DB: iris_db
+    volumes:
+      - iris_db_data:/var/lib/postgresql/data
+    networks:
+      - iris_network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U iris -d iris_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  iris-rabbitmq:
+    image: rabbitmq:3-management
+    container_name: iris-rabbitmq
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: iris
+      RABBITMQ_DEFAULT_PASS: ${IRIS_RABBITMQ_PASSWORD:-iris_rabbitmq_password}
+    networks:
+      - iris_network
+    healthcheck:
+      test: rabbitmq-diagnostics -q ping
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  iris-app:
+    image: ghcr.io/dfir-iris/iriswebapp_app:v2.4.20
+    container_name: iris-app
+    restart: unless-stopped
+    depends_on:
+      iris-db:
+        condition: service_healthy
+      iris-rabbitmq:
+        condition: service_healthy
+    environment:
+      POSTGRES_USER: iris
+      POSTGRES_PASSWORD: ${IRIS_DB_PASSWORD:-iris_db_password_change_me}
+      POSTGRES_DB: iris_db
+      POSTGRES_SERVER: iris-db
+      POSTGRES_PORT: 5432
+      IRIS_SECRET_KEY: ${IRIS_SECRET_KEY:-generate_a_random_secret_key_here}
+      IRIS_SECURITY_PASSWORD_SALT: ${IRIS_SALT:-generate_a_random_salt_here}
+      CELERY_BROKER: amqp://iris:${IRIS_RABBITMQ_PASSWORD:-iris_rabbitmq_password}@iris-rabbitmq:5672
+      IRIS_UPSTREAM_SERVER: iris-app
+      IRIS_UPSTREAM_PORT: 8000
+      IRIS_AUTHENTICATION_TYPE: local
+    volumes:
+      - iris_app_data:/home/iris/server_data
+      - iris_app_uploads:/home/iris/uploads
+    networks:
+      - iris_network
+
+  iris-worker:
+    image: ghcr.io/dfir-iris/iriswebapp_app:v2.4.20
+    container_name: iris-worker
+    restart: unless-stopped
+    depends_on:
+      iris-db:
+        condition: service_healthy
+      iris-rabbitmq:
+        condition: service_healthy
+    command: ['./wait-for-it.sh', 'iris-rabbitmq:5672', '-t', '60', '--', './celery_worker.sh']
+    environment:
+      POSTGRES_USER: iris
+      POSTGRES_PASSWORD: ${IRIS_DB_PASSWORD:-iris_db_password_change_me}
+      POSTGRES_DB: iris_db
+      POSTGRES_SERVER: iris-db
+      POSTGRES_PORT: 5432
+      IRIS_SECRET_KEY: ${IRIS_SECRET_KEY:-generate_a_random_secret_key_here}
+      IRIS_SECURITY_PASSWORD_SALT: ${IRIS_SALT:-generate_a_random_salt_here}
+      CELERY_BROKER: amqp://iris:${IRIS_RABBITMQ_PASSWORD:-iris_rabbitmq_password}@iris-rabbitmq:5672
+    volumes:
+      - iris_app_data:/home/iris/server_data
+      - iris_app_uploads:/home/iris/uploads
+    networks:
+      - iris_network
+
+  iris-nginx:
+    image: ghcr.io/dfir-iris/iriswebapp_nginx:v2.4.20
+    container_name: iris-nginx
+    restart: unless-stopped
+    depends_on:
+      - iris-app
+    environment:
+      IRIS_UPSTREAM_SERVER: iris-app
+      IRIS_UPSTREAM_PORT: 8000
+    ports:
+      - "${HEADSCALE_IP:-127.0.0.1}:8443:443"
+    networks:
+      - iris_network
+
+  # ============================================
+  # SEEKR - OSINT Toolkit & Note-taking
+  # ============================================
+  
+  seekr:
+    image: ghcr.io/seekr-osint/seekr:latest
+    container_name: seekr
+    restart: unless-stopped
+    ports:
+      - "${HEADSCALE_IP:-127.0.0.1}:8569:8569"
+    volumes:
+      - seekr_data:/data
+    networks:
+      - osint_network
+
+  # ============================================
+  # N8N - Workflow Automation
+  # ============================================
+
+  n8n:
+    image: n8nio/n8n:latest
+    container_name: n8n
+    restart: unless-stopped
+    environment:
+      - N8N_BASIC_AUTH_ACTIVE=true
+      - N8N_BASIC_AUTH_USER=${N8N_USER:-admin}
+      - N8N_BASIC_AUTH_PASSWORD=${N8N_PASSWORD:-changeme}
+      - N8N_HOST=0.0.0.0
+      - N8N_PORT=5678
+      - N8N_PROTOCOL=http
+      - WEBHOOK_URL=http://n8n:5678/
+      - GENERIC_TIMEZONE=Europe/Brussels
+      - TZ=Europe/Brussels
+      # Permettre l'exécution de commandes shell
+      - N8N_ALLOW_BUILTIN_MODULES=child_process,fs,path
+      - NODE_FUNCTION_ALLOW_BUILTIN=*
+      - NODE_FUNCTION_ALLOW_EXTERNAL=*
+    ports:
+      - "${HEADSCALE_IP:-127.0.0.1}:5678:5678"
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - osint_results:/osint-results
+      - ./scripts:/scripts:ro
+    networks:
+      - osint_network
+    user: root
+
+  # ============================================
+  # OSINT TOOLS - CLI Container
+  # ============================================
+
+  osint-tools:
+    build:
+      context: ./tools
+      dockerfile: Dockerfile
+    container_name: osint-tools
+    restart: unless-stopped
+    volumes:
+      - osint_results:/results
+      - ./scripts:/scripts:ro
+    networks:
+      - osint_network
+    tty: true
+    stdin_open: true
+
+networks:
+  iris_network:
+    driver: bridge
+  osint_network:
+    driver: bridge
+
+volumes:
+  iris_db_data:
+  iris_app_data:
+  iris_app_uploads:
+  seekr_data:
+  osint_results:
+  n8n_data:

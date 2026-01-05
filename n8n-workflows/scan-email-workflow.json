@@ -1,0 +1,83 @@
+{
+  "name": "OSINT - Scan Email",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "scan-email",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-trigger",
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1.1,
+      "position": [250, 300]
+    },
+    {
+      "parameters": {
+        "command": "={{ 'docker exec osint-tools holehe \"' + $json.body.email + '\" --only-used 2>/dev/null' }}"
+      },
+      "id": "holehe-scan",
+      "name": "Holehe Scan",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [500, 300]
+    },
+    {
+      "parameters": {
+        "functionCode": "const output = $json.stdout || '';\nconst lines = output.split('\\n');\n\nconst accounts = [];\nfor (const line of lines) {\n  if (line.includes('[+]')) {\n    const match = line.match(/\\[\\+\\]\\s*(\\S+)/);\n    if (match) {\n      accounts.push(match[1]);\n    }\n  }\n}\n\nreturn [{\n  json: {\n    email: $node['Webhook Trigger'].json.body.email,\n    timestamp: new Date().toISOString(),\n    accounts_found: accounts,\n    total_found: accounts.length,\n    raw_output: output\n  }\n}];"
+      },
+      "id": "parse-results",
+      "name": "Parse Results",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [700, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}"
+      },
+      "id": "respond-webhook",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [950, 200]
+    },
+    {
+      "parameters": {
+        "fileName": "={{ '/osint-results/email_' + $json.email.replace('@', '_at_').replace('.', '_') + '_' + Date.now() + '.json' }}",
+        "fileContent": "={{ JSON.stringify($json, null, 2) }}"
+      },
+      "id": "save-results",
+      "name": "Save Results",
+      "type": "n8n-nodes-base.writeFile",
+      "typeVersion": 1,
+      "position": [950, 400]
+    }
+  ],
+  "connections": {
+    "Webhook Trigger": {
+      "main": [
+        [{ "node": "Holehe Scan", "type": "main", "index": 0 }]
+      ]
+    },
+    "Holehe Scan": {
+      "main": [
+        [{ "node": "Parse Results", "type": "main", "index": 0 }]
+      ]
+    },
+    "Parse Results": {
+      "main": [
+        [
+          { "node": "Respond to Webhook", "type": "main", "index": 0 },
+          { "node": "Save Results", "type": "main", "index": 0 }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
